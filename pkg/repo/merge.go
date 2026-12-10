@@ -299,7 +299,7 @@ func (r *Repo) Revert(ctx context.Context, refish string, author object.Identity
 		return store.ZeroHash, fmt.Errorf("revert: %s introduced no changes", target.Short())
 	}
 
-	curTree := headCommit.Tree
+	updates := make([]object.LeafUpdate, 0, len(changes))
 	for _, ch := range changes {
 		// Each change's "newBlob" is what target wrote. Reverting means
 		// putting back oldBlob (or removing the leaf entirely if it was
@@ -313,10 +313,11 @@ func (r *Repo) Revert(ctx context.Context, refish string, author object.Identity
 		case history.OpModified:
 			leaf = ch.OldBlob // restore previous value
 		}
-		curTree, err = object.UpdateTree(ctx, r.storage, curTree, ch.Path, ch.RRType, leaf)
-		if err != nil {
-			return store.ZeroHash, fmt.Errorf("revert: apply inverse %s %s: %w", ch.FQDN(), ch.RRType, err)
-		}
+		updates = append(updates, object.LeafUpdate{Path: ch.Path, RRType: ch.RRType, Leaf: leaf})
+	}
+	curTree, err := object.UpdateTreeBatch(ctx, r.storage, headCommit.Tree, updates)
+	if err != nil {
+		return store.ZeroHash, fmt.Errorf("revert: apply inverse: %w", err)
 	}
 
 	if curTree == headCommit.Tree {

@@ -309,19 +309,18 @@ func (r *Repo) Commit(ctx context.Context, author object.Identity, msg string) (
 	}
 
 	keys := sortedKeys(r.staging)
-	tree := parentTree
+	updates := make([]object.LeafUpdate, 0, len(keys))
 	for _, k := range keys {
 		v := r.staging[k]
-		path := splitFQDN(k.fqdn)
 		var leaf store.Hash
 		if !v.tombstone {
 			leaf = v.blob
 		}
-		newRoot, err := object.UpdateTree(ctx, r.storage, tree, path, k.rrtype, leaf)
-		if err != nil {
-			return store.ZeroHash, fmt.Errorf("Commit: update %s %s: %w", k.fqdn, k.rrtype, err)
-		}
-		tree = newRoot
+		updates = append(updates, object.LeafUpdate{Path: splitFQDN(k.fqdn), RRType: k.rrtype, Leaf: leaf})
+	}
+	tree, err := object.UpdateTreeBatch(ctx, r.storage, parentTree, updates)
+	if err != nil {
+		return store.ZeroHash, fmt.Errorf("Commit: update tree: %w", err)
 	}
 
 	now := time.Now()

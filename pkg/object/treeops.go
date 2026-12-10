@@ -219,6 +219,66 @@ func UpdateTree(ctx context.Context, s store.Storage, root store.Hash, path []st
 	return lastHash, nil
 }
 
+// LeafUpdate sets the leaf (Path, RRType) to Leaf. A zero Leaf removes it.
+type LeafUpdate struct {
+	Path   []string
+	RRType string
+	Leaf   store.Hash
+}
+
+// UpdateTreeBatch applies updates to root and returns the new root hash. The
+// result is identical to calling UpdateTree once per update in order (later
+// updates to the same leaf win), but each rewritten tree is written exactly
+// once. Applying N updates one at a time writes N roots of which only the
+// last is reachable; in a content-addressed store the rest are never
+// reclaimed.
+func UpdateTreeBatch(ctx context.Context, s store.Storage, root store.Hash, updates []LeafUpdate) (store.Hash, error) {
+	if len(updates) == 0 {
+		return root, nil
+	}
+	return applyUpdates(ctx, s, root, 0, updates)
+}
+
+func applyUpdates(ctx context.Context, s store.Storage, h store.Hash, depth int, updates []LeafUpdate) (store.Hash, error) {
+	var t Tree
+	if !h.IsZero() {
+		var err error
+		if t, err = LoadTree(ctx, s, h); err != nil {
+			return store.Hash{}, err
+		}
+	}
+
+	var labels []string
+	below := make(map[string][]LeafUpdate)
+	for _, u := range updates {
+		if len(u.Path) == depth {
+			t = setLeaf(t, u.RRType, u.Leaf)
+			continue
+		}
+		label := u.Path[depth]
+		if _, seen := below[label]; !seen {
+			labels = append(labels, label)
+		}
+		below[label] = append(below[label], u)
+	}
+	for _, label := range labels {
+		var child store.Hash
+		if e, ok := t.Get(EntrySubtree, label); ok {
+			child = e.Hash
+		}
+		next, err := applyUpdates(ctx, s, child, depth+1, below[label])
+		if err != nil {
+			return store.Hash{}, err
+		}
+		t = setSubtree(t, label, next)
+	}
+
+	if len(t.Entries) == 0 && depth > 0 {
+		return store.ZeroHash, nil
+	}
+	return PutTree(ctx, s, t)
+}
+
 // setLeaf returns a new Tree with the leaf (rrtype -> hash) set, or removed
 // if hash is zero. The returned slice is a fresh allocation; the input is
 // not mutated.

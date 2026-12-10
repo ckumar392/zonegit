@@ -3,6 +3,8 @@ package object
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math/rand"
 	"testing"
 
 	"github.com/ckumar392/zonegit/pkg/store"
@@ -188,5 +190,99 @@ func TestUpdateTree_Delete(t *testing.T) {
 	}
 	if _, ok := rootTree.Get(EntrySubtree, "internal"); ok {
 		t.Fatal("expected 'internal' to be pruned after deleting its only leaf")
+	}
+}
+
+// UpdateTreeBatch must produce the same root as applying the same updates
+// one by one with UpdateTree: adds, overwrites, deletes, deep paths, deletes
+// that prune subtrees, and repeated keys where the last update wins.
+func TestUpdateTreeBatch_MatchesSequential(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	labels := []string{"a", "b", "c", "www", "api"}
+	types := []string{"A", "AAAA", "TXT"}
+	randPath := func(rng *rand.Rand) []string {
+		p := make([]string, rng.Intn(4))
+		for i := range p {
+			p[i] = labels[rng.Intn(len(labels))]
+		}
+		return p
+	}
+
+	for seed := int64(1); seed <= 50; seed++ {
+		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
+			t.Parallel()
+			rng := rand.New(rand.NewSource(seed))
+			s := memstore.New()
+
+			leaves := make([]store.Hash, 8)
+			for i := range leaves {
+				h, obj := DecodeBlob([]byte(fmt.Sprintf("rrset-%d", i))).Encode()
+				if err := s.PutObject(ctx, h, obj); err != nil {
+					t.Fatal(err)
+				}
+				leaves[i] = h
+			}
+			pick := func() store.Hash {
+				if rng.Intn(3) == 0 {
+					return store.ZeroHash
+				}
+				return leaves[rng.Intn(len(leaves))]
+			}
+
+			root := store.ZeroHash
+			if seed%5 != 0 {
+				var err error
+				for range 30 {
+					if root, err = UpdateTree(ctx, s, root, randPath(rng), types[rng.Intn(len(types))], leaves[rng.Intn(len(leaves))]); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+
+			updates := make([]LeafUpdate, 1+rng.Intn(40))
+			for i := range updates {
+				updates[i] = LeafUpdate{Path: randPath(rng), RRType: types[rng.Intn(len(types))], Leaf: pick()}
+			}
+
+			want := root
+			for _, u := range updates {
+				var err error
+				if want, err = UpdateTree(ctx, s, want, u.Path, u.RRType, u.Leaf); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := UpdateTreeBatch(ctx, s, root, updates)
+			if err != nil {
+				t.Fatalf("UpdateTreeBatch: %v", err)
+			}
+			if got != want {
+				t.Fatalf("root: got %s, want %s", got.Short(), want.Short())
+			}
+		})
+	}
+}
+
+func TestUpdateTreeBatch_NoUpdatesKeepsRoot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := memstore.New()
+	h, obj := DecodeBlob([]byte("rrset")).Encode()
+	if err := s.PutObject(ctx, h, obj); err != nil {
+		t.Fatal(err)
+	}
+	nonEmpty, err := UpdateTree(ctx, s, store.ZeroHash, []string{"www"}, "A", h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []store.Hash{store.ZeroHash, nonEmpty} {
+		got, err := UpdateTreeBatch(ctx, s, root, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != root {
+			t.Fatalf("got %s, want %s", got.Short(), root.Short())
+		}
 	}
 }
