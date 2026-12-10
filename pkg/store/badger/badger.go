@@ -31,11 +31,12 @@ var _ store.Storage = (*Store)(nil)
 
 // lowMemOptions applies conservative resource limits so BadgerDB fits a small
 // (~256Mi) container. The smaller value-log file size is the key one: it bounds
-// the open-time value-log replay spike that grows with repo size.
+// the open-time value-log replay spike that grows with repo size. MemTableSize
+// stays at the default: an unflushed WAL from an earlier run is replayed into
+// one memtable on open, and a smaller one aborts the process.
 func lowMemOptions(opts badgerdb.Options) badgerdb.Options {
 	return opts.
 		WithLogger(nil). // silence badger's default logger
-		WithMemTableSize(16 << 20).
 		WithNumMemtables(2).
 		WithBlockCacheSize(32 << 20).
 		WithIndexCacheSize(16 << 20).
