@@ -29,11 +29,25 @@ type Store struct {
 // Compile-time interface check.
 var _ store.Storage = (*Store)(nil)
 
+// lowMemOptions applies conservative resource limits so BadgerDB fits a small
+// (~256Mi) container. The smaller value-log file size is the key one: it bounds
+// the open-time value-log replay spike that grows with repo size.
+func lowMemOptions(opts badgerdb.Options) badgerdb.Options {
+	return opts.
+		WithLogger(nil). // silence badger's default logger
+		WithMemTableSize(16 << 20).
+		WithNumMemtables(2).
+		WithBlockCacheSize(32 << 20).
+		WithIndexCacheSize(16 << 20).
+		WithValueLogFileSize(128 << 20).
+		WithNumCompactors(2).
+		WithBaseTableSize(2 << 20)
+}
+
 // Open opens (or creates) a BadgerDB at the given directory path and
 // returns a Store wrapping it. Call Close() when done.
 func Open(dir string) (*Store, error) {
-	opts := badgerdb.DefaultOptions(dir).
-		WithLogger(nil) // silence badger's default logger
+	opts := lowMemOptions(badgerdb.DefaultOptions(dir))
 	db, err := badgerdb.Open(opts)
 	if err != nil {
 		return nil, fmt.Errorf("badger open %s: %w", dir, err)
@@ -46,8 +60,7 @@ func Open(dir string) (*Store, error) {
 // concurrent writer) can coexist. Mutating methods on the returned Store
 // will return an error from BadgerDB.
 func OpenReadOnly(dir string) (*Store, error) {
-	opts := badgerdb.DefaultOptions(dir).
-		WithLogger(nil).
+	opts := lowMemOptions(badgerdb.DefaultOptions(dir)).
 		WithReadOnly(true).
 		WithBypassLockGuard(true)
 	db, err := badgerdb.Open(opts)
